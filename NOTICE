@@ -1,0 +1,15 @@
+agent-tele
+Copyright 2026 the agent-tele authors
+
+This product includes software from claude-telegram-topics
+(https://github.com/2naive/claude-telegram-topics), licensed under the
+Apache License, Version 2.0, which is itself a derivative of Anthropic's
+official Telegram channel plugin for Claude Code (Apache-2.0):
+
+  src/telegram/format.ts      (unchanged)
+  src/telegram/tgretry.ts     (unchanged)
+  tests/format.test.ts        (import path adjusted)
+  tests/tgretry.test.ts       (import path adjusted)
+
+Portions © the claude-telegram-topics authors and © Anthropic, PBC,
+used under the Apache License 2.0.
