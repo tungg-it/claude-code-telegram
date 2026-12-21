@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export class PathError extends Error {}
 
@@ -8,6 +8,12 @@ const isInside = (child: string, parent: string) => {
   const rel = relative(parent, child);
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 };
+
+function resolveRoots(roots: string[]): string[] {
+  const real = [...new Set(roots.filter((r) => existsSync(r)).map((r) => realpathSync(r)))];
+  if (!real.length) throw new PathError("Chưa có WORKSPACE_ROOTS nào tồn tại trên máy");
+  return real;
+}
 
 /**
  * Resolve a user-supplied path to a real directory inside one of the workspace roots.
@@ -20,8 +26,7 @@ export function resolveWorkspacePath(input: string, roots: string[], opts: { cre
   if (!raw) throw new PathError("Đường dẫn trống");
   if (raw.includes("\0")) throw new PathError("Đường dẫn không hợp lệ");
   const expanded = raw === "~" || raw.startsWith("~/") ? join(homedir(), raw.slice(1)) : raw;
-  const realRoots = roots.filter((r) => existsSync(r)).map((r) => realpathSync(r));
-  if (!realRoots.length) throw new PathError("Chưa có WORKSPACE_ROOTS nào tồn tại trên máy");
+  const realRoots = resolveRoots(roots);
   const abs = isAbsolute(expanded) ? resolve(expanded) : resolve(realRoots[0]!, expanded);
 
   if (!existsSync(abs)) {
@@ -41,6 +46,32 @@ export function resolveWorkspacePath(input: string, roots: string[], opts: { cre
     throw new PathError(`Đường dẫn nằm ngoài WORKSPACE_ROOTS (${realRoots.join(", ")})`);
   }
   return real;
+}
+
+/**
+ * One level of the folder picker. `input` "" is the top: the only root, or the list of roots
+ * (then `dir` is ""). `parent` is null when there is nowhere to go up to.
+ * shortcut: symlinked folders are not listed; typing their path still works.
+ */
+export function browseWorkspace(input: string, roots: string[]): { dir: string; isRoot: boolean; parent: string | null; folders: string[] } {
+  const realRoots = resolveRoots(roots);
+  if (!input && realRoots.length > 1) return { dir: "", isRoot: true, parent: null, folders: realRoots };
+  const abs = input || realRoots[0]!;
+  if (!existsSync(abs)) throw new PathError(`Thư mục không tồn tại: ${abs}`);
+  const dir = realpathSync(abs);
+  if (!realRoots.some((r) => isInside(dir, r))) throw new PathError("Đường dẫn nằm ngoài WORKSPACE_ROOTS");
+  let folders: string[];
+  try {
+    folders = readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules")
+      .map((e) => e.name)
+      .sort((a, b) => a.localeCompare(b))
+      .map((n) => join(dir, n));
+  } catch {
+    throw new PathError(`Không đọc được thư mục: ${dir}`); // e.g. macOS privacy protection
+  }
+  const isRoot = realRoots.includes(dir);
+  return { dir, isRoot, parent: !isRoot ? dirname(dir) : realRoots.length > 1 ? "" : null, folders };
 }
 
 /**

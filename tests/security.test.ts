@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isAuthorized, makeAllowlist } from "../src/security/auth.ts";
-import { PathError, resolveInside, resolveWorkspacePath } from "../src/security/paths.ts";
+import { browseWorkspace, PathError, resolveInside, resolveWorkspacePath } from "../src/security/paths.ts";
 
 let base: string, root: string, outside: string;
 beforeAll(() => {
@@ -57,4 +57,19 @@ test("resolveInside: files and dirs inside the project only, symlinks followed",
   for (const bad of ["../", "src/../../", join(outside, "secret"), "link", "nope.txt", "a\0b"]) expect(() => resolveInside(base, bad)).toThrow(PathError);
   rmSync(base, { recursive: true, force: true });
   rmSync(outside, { recursive: true, force: true });
+});
+
+test("browseWorkspace: several roots, hidden folders, parents, no way outside", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "agt-browse-")));
+  const [a, b] = [join(base, "a"), join(base, "b")];
+  mkdirSync(join(a, "app", "src"), { recursive: true });
+  mkdirSync(join(a, ".git"));
+  mkdirSync(b);
+  symlinkSync(b, join(a, "out"));
+  expect(browseWorkspace("", [a, b])).toEqual({ dir: "", isRoot: true, parent: null, folders: [a, b] });
+  expect(browseWorkspace("", [a])).toEqual({ dir: a, isRoot: true, parent: null, folders: [join(a, "app")] });
+  expect(browseWorkspace(a, [a, b]).parent).toBe("");
+  expect(browseWorkspace(join(a, "app"), [a])).toMatchObject({ isRoot: false, parent: a });
+  expect(() => browseWorkspace(base, [a])).toThrow(PathError);
+  expect(() => browseWorkspace(join(a, "out"), [a])).toThrow(PathError);
 });

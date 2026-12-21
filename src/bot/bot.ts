@@ -7,11 +7,11 @@ import { PERMISSION_MODES, type Config, type PermissionMode } from "../config.ts
 import { audit, backupDatabase, isDuplicateKey, type Database, type ProjectDoc } from "../database/db.ts";
 import { formatLogTail, logger } from "../logger.ts";
 import type { ApprovalService } from "../permissions/approvals.ts";
-import { ProjectError, type ProjectService } from "../projects/projectService.ts";
+import { ProjectError, validateProjectName, type ProjectService } from "../projects/projectService.ts";
 import type { TaskQueue } from "../queue/taskQueue.ts";
 import type { Scheduler } from "../scheduler/scheduler.ts";
 import { isAuthorized, type Allowlist } from "../security/auth.ts";
-import { PathError, resolveInside, resolveWorkspacePath, tildify } from "../security/paths.ts";
+import { browseWorkspace, PathError, resolveInside, resolveWorkspacePath, tildify } from "../security/paths.ts";
 import { apiRetry } from "../telegram/tgretry.ts";
 import { formatDuration } from "./render.ts";
 import { sendMarkdown, threadOpt } from "./telegramUI.ts";
@@ -34,8 +34,8 @@ export const COMMANDS: Array<[string, string]> = [
   ["status", "Trạng thái project / hệ thống"],
   ["dashboard", "Bảng điều khiển có nút bấm"],
   ["projects", "Danh sách project"],
-  ["create", "Tạo project + topic: /create <tên> [thư mục]"],
-  ["link", "Gắn topic này với thư mục: /link <thư mục> [tên]"],
+  ["create", "Tạo project + topic, chọn thư mục bằng nút"],
+  ["link", "Gắn topic này với thư mục, chọn bằng nút"],
   ["rename", "Đổi tên project"],
   ["archive", "Lưu trữ project (không xoá file)"],
   ["delete", "Xoá project + topic (không xoá file trên máy)"],
@@ -80,8 +80,10 @@ const HELP = `🤖 **Agent Tele** — điều khiển Claude Code qua Telegram
 Mỗi topic = một project, mỗi project có session Claude riêng.
 
 **Bắt đầu**
-• /create Website — tạo topic + thư mục trong WORKSPACE_ROOTS
-• Hoặc trong một topic có sẵn: /link ~/Works/product/website
+• /create — bấm chọn thư mục có sẵn, bot tạo topic theo tên thư mục
+• /create Website — tự đặt tên; chọn thư mục có sẵn hoặc bấm ➕ tạo mới
+• Trong một topic có sẵn: /link để chọn thư mục
+• Nhớ đường dẫn thì gõ luôn: /create Website ~/Works/product/website
 • Sau đó nhắn yêu cầu bình thường trong topic đó.
 
 **Session**: /new (/clear) · /sessions · /resume <id> · /model · /mode
@@ -185,7 +187,7 @@ export function createBot(deps: BotDeps, bot = new Bot(deps.config.TELEGRAM_BOT_
 
   const needProject = async (ctx: Context): Promise<ProjectDoc | null> => {
     const p = await currentProject(ctx);
-    if (!p) await reply(ctx, "Topic này chưa gắn project. Dùng /link <thư mục> hoặc /create <tên> ở topic khác.");
+    if (!p) await reply(ctx, "Topic này chưa gắn project. Dùng /link để chọn thư mục, hoặc /create để tạo topic mới.");
     return p;
   };
 
@@ -268,36 +270,121 @@ export function createBot(deps: BotDeps, bot = new Bot(deps.config.TELEGRAM_BOT_
     });
     const head = `${escapeHtml(pause)}🖥 Đang chạy ${queue.runningCount}/${config.MAX_CONCURRENT_TASKS}`;
     const waitBlock = waiting.length ? `\n\n<b>Đang chờ bạn duyệt (${waiting.length})</b>\n${waiting.join("\n")}` : "";
-    return `${head}${waitBlock}\n\n${rows.map(escapeHtml).join("\n") || "Chưa có project. Dùng /create &lt;tên&gt;."}`;
+    return `${head}${waitBlock}\n\n${rows.map(escapeHtml).join("\n") || "Chưa có project. Dùng /create."}`;
   }
 
   bot.command("projects", handle(async (ctx) => {
     const list = await projects.listActive();
-    if (!list.length) return reply(ctx, "Chưa có project. Dùng /create <tên> [thư mục].");
+    if (!list.length) return reply(ctx, "Chưa có project. Dùng /create.");
     const chatLink = String(ctx.chat!.id).replace(/^-100/, "");
     return reply(ctx, list.map((p) => `• <a href="https://t.me/c/${chatLink}/${p.threadId}">${escapeHtml(p.name)}</a> — <code>${escapeHtml(tildify(p.workingDirectory))}</code>`).join("\n"), { parse_mode: "HTML" });
   }));
 
-  bot.command("create", handle(async (ctx) => {
-    const parts = arg(ctx).split(/\s+/).filter(Boolean);
-    if (!parts.length) return reply(ctx, "Cú pháp: /create <tên> [thư mục]\nVí dụ: /create Website ~/Projects/website");
-    const name = parts[0]!;
-    const dir = resolveWorkspacePath(parts[1] ?? name.toLowerCase(), config.WORKSPACE_ROOTS, { create: true });
+  const createProject = async (ctx: Context, rawName: string, path: string, create: boolean) => {
+    const name = validateProjectName(rawName);
     if (await projects.byName(name)) throw new ProjectError("Tên project đã tồn tại");
+    const dir = resolveWorkspacePath(path, config.WORKSPACE_ROOTS, { create });
     const topic = await ctx.api.createForumTopic(ctx.chat!.id, name);
     const p = await projects.link({ name, chatId: ctx.chat!.id, threadId: topic.message_thread_id, workingDirectory: dir, userId: ctx.from!.id });
     await ctx.api.sendMessage(p.chatId, `📂 Project ${p.name} → ${tildify(dir)}\nNhắn yêu cầu ở đây để giao việc cho Claude.`, threadOpt(p.threadId));
     return reply(ctx, `✅ Đã tạo project ${p.name} và topic tương ứng.`);
+  };
+
+  const linkTopic = async (ctx: Context, path: string, name?: string) => {
+    const dir = resolveWorkspacePath(path, config.WORKSPACE_ROOTS);
+    const p = await projects.link({ name: name ?? basename(dir), chatId: ctx.chat!.id, threadId: threadOf(ctx), workingDirectory: dir, userId: ctx.from!.id });
+    return reply(ctx, `✅ Topic này giờ là project ${p.name}\n📂 ${tildify(dir)}`);
+  };
+
+  // ---- Folder picker for /create and /link without a path ----
+  // Paths do not fit in callback_data (64 bytes), so buttons carry an index into `paths`. That list only
+  // grows, so a double tap or a late tap on an old keyboard still means the folder it showed.
+  // shortcut: pickers live in memory (lost on restart, newest 50 kept); persist if that matters.
+  type FolderPicker = { mode: "create" | "link"; name?: string; paths: string[] };
+  const FOLDER_PAGE = 12;
+  const pickers = new Map<string, FolderPicker>();
+  const pickerKey = (ctx: Context, messageId: number) => `${ctx.chat!.id}:${threadOf(ctx)}:${messageId}`;
+
+  const folderView = async (pk: FolderPicker, at: string, page: number) => {
+    const { dir, isRoot, parent, folders } = browseWorkspace(at, config.WORKSPACE_ROOTS);
+    const used = new Set((await projects.listActive()).map((p) => p.workingDirectory));
+    const id = (path: string) => (pk.paths.includes(path) ? pk.paths.indexOf(path) : pk.paths.push(path) - 1);
+    const pages = Math.max(1, Math.ceil(folders.length / FOLDER_PAGE));
+    const pg = Math.min(page, pages - 1);
+    const shown = folders.slice(pg * FOLDER_PAGE, (pg + 1) * FOLDER_PAGE);
+    const kb = new InlineKeyboard();
+    if (!isRoot) kb.text(`✅ Chọn "${basename(dir)}"`, `fd:s:${id(dir)}:0`).row();
+    const fresh = pk.name?.toLowerCase();
+    if (dir && fresh && !folders.some((f) => basename(f).toLowerCase() === fresh)) kb.text(`➕ Tạo thư mục mới "${fresh}" ở đây`, `fd:n:${id(join(dir, fresh))}:0`).row();
+    shown.forEach((f, i) => {
+      kb.text(`${used.has(f) ? "🔗" : "📁"} ${dir ? basename(f) : tildify(f)}`, `fd:o:${id(f)}:0`);
+      if (i % 2 === 1) kb.row();
+    });
+    kb.row();
+    if (pg > 0) kb.text("◀️", `fd:o:${id(dir)}:${pg - 1}`);
+    if (pg < pages - 1) kb.text("▶️", `fd:o:${id(dir)}:${pg + 1}`);
+    kb.row();
+    if (parent !== null) kb.text("⬆️ Lên trên", `fd:o:${id(parent)}:0`);
+    kb.text("Huỷ", "fd:x:0:0");
+    const text = [
+      pk.mode === "link" ? "Chọn thư mục cho topic này" : `Chọn thư mục cho project ${pk.name ?? "mới"}`,
+      `📂 ${dir ? tildify(dir) : "Thư mục gốc"}${pages > 1 ? ` · trang ${pg + 1}/${pages}` : ""}`,
+      "",
+      !folders.length ? "Không có thư mục con." : "Bấm một thư mục để mở, rồi bấm ✅ để chọn.",
+      ...(shown.some((f) => used.has(f)) ? ["🔗 = đã có project"] : []),
+    ].join("\n");
+    return { text, kb };
+  };
+
+  const openPicker = async (ctx: Context, mode: FolderPicker["mode"], name?: string) => {
+    const pk: FolderPicker = { mode, name, paths: [] };
+    const { text, kb } = await folderView(pk, "", 0);
+    const m = await reply(ctx, text, { reply_markup: kb });
+    pickers.set(pickerKey(ctx, m.message_id), pk);
+    if (pickers.size > 50) pickers.delete(pickers.keys().next().value!);
+  };
+
+  bot.command("create", handle(async (ctx) => {
+    const [name, dir] = arg(ctx).split(/\s+/).filter(Boolean);
+    if (name && dir) return createProject(ctx, name, dir, true);
+    if (name && (await projects.byName(validateProjectName(name)))) throw new ProjectError("Tên project đã tồn tại");
+    return openPicker(ctx, "create", name);
   }));
 
   bot.command("link", handle(async (ctx) => {
-    const t = threadOf(ctx);
-    if (!t) return reply(ctx, "Hãy chạy /link bên trong topic muốn gắn (không phải General).");
-    const parts = arg(ctx).split(/\s+/).filter(Boolean);
-    if (!parts.length) return reply(ctx, "Cú pháp: /link <thư mục> [tên]");
-    const dir = resolveWorkspacePath(parts[0]!, config.WORKSPACE_ROOTS);
-    const p = await projects.link({ name: parts[1] ?? basename(dir), chatId: ctx.chat!.id, threadId: t, workingDirectory: dir, userId: ctx.from!.id });
-    return reply(ctx, `✅ Topic này giờ là project ${p.name}\n📂 ${tildify(dir)}`);
+    if (!threadOf(ctx)) return reply(ctx, "Hãy chạy /link bên trong topic muốn gắn (không phải General).");
+    const [dir, name] = arg(ctx).split(/\s+/).filter(Boolean);
+    if (dir) return linkTopic(ctx, dir, name);
+    if (await currentProject(ctx)) throw new ProjectError("Topic này đã gắn project khác");
+    return openPicker(ctx, "link");
+  }));
+
+  // fd:o:<i>:<page> open · fd:s:<i>:0 select · fd:n:<i>:0 create folder and select · fd:x:0:0 cancel
+  bot.callbackQuery(/^fd:([osnx]):(\d+):(\d+)$/, handle(async (ctx) => {
+    const [, act, i, page] = ctx.match as RegExpMatchArray;
+    // The key holds chat, topic and message, so a picker only answers where it was posted.
+    const key = pickerKey(ctx, ctx.callbackQuery.message?.message_id ?? 0);
+    const pk = pickers.get(key);
+    const path = pk?.paths[Number(i)];
+    if (!pk || path === undefined) return ctx.answerCallbackQuery({ text: "Bảng chọn đã hết hiệu lực, gõ lại lệnh" });
+    if (act === "o") {
+      await ctx.answerCallbackQuery();
+      const { text, kb } = await folderView(pk, path, Number(page));
+      return ctx.editMessageText(text, { reply_markup: kb }).catch(() => {});
+    }
+    pickers.delete(key); // before any await: a double tap must not create two topics
+    await ctx.answerCallbackQuery({ text: act === "x" ? "Đã huỷ" : "" }).catch(() => {});
+    if (act !== "x") {
+      try {
+        if (pk.mode === "link") await linkTopic(ctx, path);
+        else await createProject(ctx, pk.name ?? basename(path), path, act === "n");
+      } catch (e) {
+        pickers.set(key, pk); // let them pick another folder
+        if (e instanceof ProjectError) throw new ProjectError(`${e.message}\nChọn thư mục khác, hoặc đặt tên riêng: /create <tên>`);
+        throw e;
+      }
+    }
+    retireCallbackMessage(ctx);
   }));
 
   bot.command("rename", handle(async (ctx) => {
@@ -968,7 +1055,7 @@ export function createBot(deps: BotDeps, bot = new Bot(deps.config.TELEGRAM_BOT_
       text = `/${s.name}${m![2]}`;
     }
     if (!p) {
-      if (threadOf(ctx)) return reply(ctx, "Topic này chưa gắn project. /link <thư mục> để gắn.");
+      if (threadOf(ctx)) return reply(ctx, "Topic này chưa gắn project. Dùng /link để chọn thư mục.");
       return; // General chatter is ignored
     }
     const photo = ctx.msg.photo?.at(-1);

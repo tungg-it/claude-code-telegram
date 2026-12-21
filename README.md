@@ -44,8 +44,10 @@ scripts/agentctl.sh install   # cài LaunchAgent: tự chạy khi đăng nhập,
 
 ## Sử dụng
 
-1. Trong topic **General**: `/create Website ~/Projects/website` → bot tạo topic *Website* và gắn thư mục (tự tạo thư mục nếu chưa có, chỉ trong `WORKSPACE_ROOTS`).
-   Hoặc vào một topic có sẵn và gõ `/link ~/Projects/website`.
+1. Trong topic **General**: gõ `/create`, bấm vào thư mục rồi bấm ✅ → bot tạo topic theo tên thư mục và gắn vào. Chỉ duyệt được bên trong `WORKSPACE_ROOTS`.
+   - `/create Website`: tự đặt tên; có thêm nút ➕ để tạo thư mục mới `website` tại chỗ đang mở.
+   - `/create Website ~/Projects/website`: gõ thẳng đường dẫn, không hỏi (tự tạo thư mục nếu chưa có).
+   - Trong một topic có sẵn: `/link` để chọn thư mục, hoặc `/link ~/Projects/website`.
 2. Nhắn yêu cầu bình thường trong topic. Bot hiện thẻ trạng thái:
    ```
    🟢 Website
@@ -72,8 +74,8 @@ scripts/agentctl.sh install   # cài LaunchAgent: tự chạy khi đăng nhập,
 | `/help` `/start` | Hướng dẫn |
 | `/status` | Trong topic: trạng thái project. Ở General: tổng quan hệ thống |
 | `/projects` | Danh sách project, bấm để nhảy tới topic |
-| `/create <tên> [thư mục]` | Tạo project + topic mới |
-| `/link <thư mục> [tên]` | Gắn topic hiện tại với thư mục có sẵn |
+| `/create [tên] [thư mục]` | Tạo project + topic mới; thiếu thư mục thì chọn bằng nút |
+| `/link [thư mục] [tên]` | Gắn topic hiện tại với thư mục có sẵn; thiếu thư mục thì chọn bằng nút |
 | `/rename <tên>` | Đổi tên project và topic |
 | `/archive` | Lưu trữ project (có xác nhận; **không xoá file**) |
 | `/cwd` | Thư mục làm việc |

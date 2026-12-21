@@ -13,6 +13,7 @@ Chú thích: ✅ đã implement + có test tự động · 🧪 đã implement, 
 - ✅ Allowlist user + group, default-deny, kiểm tra cả callback
 - ✅ Routing theo `(chatId, messageThreadId)`, reply đúng topic
 - ✅ Project: `/create`, `/link`, `/rename`, `/archive` (xác nhận), `/delete` (xác nhận; xoá dữ liệu bot + topic, giữ file — chưa thử với bot thật), `/cwd`, `/projects`
+- ✅ Chọn thư mục bằng nút cho `/create` và `/link` (test với Telegram giả lập, chưa thử với bot thật)
 - ✅ Session: tạo mới, resume, `/new`, `/sessions`, `/resume <id>`, tự bỏ session đã mất trên đĩa
 - 🧪 Claude session trên macOS: `claude -p --resume` theo cwd của project (E2E với CLI thật)
 - ✅ Start/stop task, `/stop`, nút ⏹

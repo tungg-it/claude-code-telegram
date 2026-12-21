@@ -117,6 +117,59 @@ test("/create makes a topic and project; messages route to the right project", a
   expect(sent().at(-1)!.payload.message_thread_id).toBe(600);
 });
 
+test("folder picker: /create browses, selects, makes a folder; double tap, wrong topic, taken name; /link in a topic", async () => {
+  mkdirSync(join(root, "apps", "shop", "node_modules"), { recursive: true });
+  for (let i = 10; i < 25; i++) mkdirSync(join(root, "apps", `z${i}`), { recursive: true });
+  const kb = () => calls.filter((c) => c.payload.reply_markup?.inline_keyboard).at(-1)!.payload.reply_markup.inline_keyboard.flat() as Array<{ text: string; callback_data: string }>;
+  const btn = (label: string) => kb().find((b) => b.text.includes(label))!.callback_data;
+  let pickerId = 0;
+  const open = async (text: string, thread?: number) => {
+    await bot.handleUpdate(msg(text, { thread }));
+    pickerId = calls.lastIndexOf(sent().at(-1)!) + 1; // the fake API's message_id
+  };
+  const tap = (data: string, thread?: number) => bot.handleUpdate({ update_id: updateId++, callback_query: { id: String(updateId), chat_instance: "x", data, from: { id: OWNER, is_bot: false, first_name: "u" }, message: { message_id: pickerId, date: 0, chat: { id: GROUP, type: "supergroup" }, ...(thread ? { message_thread_id: thread, is_topic_message: true } : {}) } } } as any);
+  const topics = () => calls.filter((c) => c.method === "createForumTopic").map((c) => c.payload.name);
+
+  await open("/create");
+  expect(kb().some((b) => /✅|➕|⬆️|\.data/.test(b.text))).toBe(false); // the root itself cannot be a project
+  await tap(btn("apps"));
+  expect(kb().some((b) => b.text.includes("z24"))).toBe(false);
+  await tap(btn("▶️"));
+  expect(kb().some((b) => b.text.includes("z24"))).toBe(true);
+  await tap(btn("◀️"));
+  await tap(btn("shop"));
+  expect(kb().map((b) => b.text)).toEqual(['✅ Chọn "shop"', "⬆️ Lên trên", "Huỷ"]);
+  const select = btn("✅");
+  await tap(select, 901); // same button from another topic
+  expect(topics()).toEqual([]);
+  await Promise.all([tap(select), tap(select)]);
+  expect(topics()).toEqual(["shop"]);
+  expect(await projects.byName("shop")).toMatchObject({ threadId: 500, workingDirectory: join(root, "apps", "shop") });
+
+  // Taken name: told so, no second topic, and the picker stays usable.
+  await open("/create");
+  await tap(btn("apps"));
+  await tap(btn("🔗 shop"));
+  await tap(btn("✅"));
+  expect(sent().at(-1)!.payload.text).toContain("đã tồn tại");
+  expect(topics()).toEqual(["shop"]);
+  await tap(btn("⬆️"));
+  expect(kb().some((b) => b.text.includes("z10"))).toBe(true);
+
+  // Own name + new folder where you are; nothing is written before the tap.
+  await db.c.projects.deleteMany({});
+  await open("/create Blog");
+  await tap(btn("apps"));
+  expect(readdirSync(join(root, "apps"))).not.toContain("blog");
+  await tap(btn("➕"));
+  expect(await projects.byName("Blog")).toMatchObject({ workingDirectory: join(root, "apps", "blog") });
+
+  await open("/link", 610);
+  await tap(btn("backend"), 610);
+  await tap(btn("✅"), 610);
+  expect(await projects.byTopic(GROUP, 610)).toMatchObject({ name: "backend", workingDirectory: join(root, "backend") });
+});
+
 test("unlinked topic gets a hint, General chatter is ignored", async () => {
   await bot.handleUpdate(msg("hello", { thread: 700 }));
   expect(sent().at(-1)!.payload.text).toContain("/link");

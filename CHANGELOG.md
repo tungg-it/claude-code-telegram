@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Folder picker: `/create` and `/link` without a path browse `WORKSPACE_ROOTS` with buttons (open, up, pages, ✅ select; 🔗 marks folders that already have a project). `/create` names the project after the folder. Tested with a fake Telegram API; not yet tried with the real bot.
+
+### Changed
+- `/create <name>` no longer creates `<first root>/<name>` right away: it opens the picker, where ➕ creates that folder in the place you are browsing. `/create <name> <path>` works as before.
+- `/create` checks the project name before it creates a folder or topic.
+
 ## 0.4.0 — 2026-12-20 (Phase 4 — context)
 
 ### Added
